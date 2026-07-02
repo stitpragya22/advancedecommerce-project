@@ -1,0 +1,348 @@
+// This Pine Script™ code is subject to the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Beginner Crypto SMC - clean all-in-one BTC/ETH futures helper
+//@version=5
+indicator("Beginner Crypto SMC Suite", "Beginner SMC", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500)
+
+// ───────────────────────── Inputs ─────────────────────────
+grpBeginner = "Beginner Display"
+showSignals = input.bool(true, "Show BUY/SELL only", group=grpBeginner)
+showStructure = input.bool(true, "Show BOS / CHoCH / MSS", group=grpBeginner)
+showZones = input.bool(true, "Show FVG + Order Blocks", group=grpBeginner)
+showLiquidity = input.bool(true, "Show Liquidity Sweeps", group=grpBeginner)
+showRange = input.bool(true, "Show Premium / Discount", group=grpBeginner)
+showDashboard = input.bool(true, "Show simple dashboard", group=grpBeginner)
+
+
+grpStructure = "Phase 1 - Market Structure"
+leftBars = input.int(3, "Swing left bars", minval=1, maxval=20, group=grpStructure)
+rightBars = input.int(3, "Swing right bars", minval=1, maxval=20, group=grpStructure)
+internalBars = input.int(1, "Internal structure sensitivity", minval=1, maxval=5, group=grpStructure)
+
+
+grpFvg = "Phase 2 - FVG"
+maxZones = input.int(8, "Maximum active zones", minval=1, maxval=40, group=grpFvg)
+deleteFilledFvg = input.bool(true, "Auto delete filled FVG", group=grpFvg)
+showCe = input.bool(true, "Show consequent encroachment", group=grpFvg)
+
+
+grpOb = "Phase 3 - Order Blocks"
+obLookback = input.int(8, "Order block candle search", minval=2, maxval=30, group=grpOb)
+
+
+grpLiq = "Phase 4 - Liquidity"
+equalTolerance = input.float(0.08, "Equal high/low tolerance %", minval=0.01, maxval=1.0, step=0.01, group=grpLiq)
+
+
+grpMtf = "Phase 6/7 - Multi Timeframe Entry"
+trendTf = input.timeframe("240", "4H trend timeframe", group=grpMtf)
+structureTf = input.timeframe("15", "15m structure timeframe", group=grpMtf)
+trendEmaLen = input.int(50, "Trend EMA", minval=10, maxval=200, group=grpMtf)
+
+
+grpRisk = "Phase 8 - Auto Trading Tools"
+accountEquity = input.float(1000, "Account equity", minval=1, group=grpRisk)
+riskPct = input.float(1.0, "Risk per trade %", minval=0.1, maxval=10, step=0.1, group=grpRisk)
+rr1 = input.float(1.0, "TP1 R", minval=0.25, step=0.25, group=grpRisk)
+rr2 = input.float(2.0, "TP2 R", minval=0.5, step=0.25, group=grpRisk)
+rr3 = input.float(3.0, "TP3 R", minval=0.75, step=0.25, group=grpRisk)
+
+bullColor = color.rgb(8, 153, 129)
+bearColor = color.rgb(242, 54, 69)
+softBull = color.new(bullColor, 86)
+softBear = color.new(bearColor, 86)
+textColor = color.white
+
+// ───────────────────────── Helpers ─────────────────────────
+f_trim(array<box> boxes, array<line> lines, int limit) =>
+    while array.size(boxes) > limit
+        box.delete(array.shift(boxes))
+        if array.size(lines) > 0
+            line.delete(array.shift(lines))
+
+f_delete_at(array<box> boxes, array<line> lines, int index) =>
+    box.delete(array.get(boxes, index))
+    array.remove(boxes, index)
+    if array.size(lines) > index
+        line.delete(array.get(lines, index))
+        array.remove(lines, index)
+
+f_score(bool mtfOk, bool bosOk, bool obOk, bool fvgOk, bool sweepOk, bool candleOk, bool rangeOk) =>
+    score = 0
+    score += mtfOk ? 20 : 0
+    score += bosOk ? 15 : 0
+    score += obOk ? 15 : 0
+    score += fvgOk ? 15 : 0
+    score += sweepOk ? 15 : 0
+    score += candleOk ? 10 : 0
+    score += rangeOk ? 10 : 0
+    score
+
+// ───────────────────────── Phase 1: structure ─────────────────────────
+swingHigh = ta.pivothigh(high, leftBars, rightBars)
+swingLow = ta.pivotlow(low, leftBars, rightBars)
+internalHigh = ta.pivothigh(high, internalBars, internalBars)
+internalLow = ta.pivotlow(low, internalBars, internalBars)
+
+var float lastSwingHigh = na
+var float lastSwingLow = na
+var int lastSwingHighBar = na
+var int lastSwingLowBar = na
+var int structureState = 0
+var bool bullBos = false
+var bool bearBos = false
+var bool bullChoch = false
+var bool bearChoch = false
+var bool bullMss = false
+var bool bearMss = false
+
+bullBos := false
+bearBos := false
+bullChoch := false
+bearChoch := false
+bullMss := false
+bearMss := false
+
+if not na(swingHigh)
+    lastSwingHigh := swingHigh
+    lastSwingHighBar := bar_index - rightBars
+    if showStructure
+        label.new(lastSwingHighBar, lastSwingHigh, "Swing High", style=label.style_label_down, color=color.new(bearColor, 80), textcolor=bearColor, size=size.tiny)
+
+if not na(swingLow)
+    lastSwingLow := swingLow
+    lastSwingLowBar := bar_index - rightBars
+    if showStructure
+        label.new(lastSwingLowBar, lastSwingLow, "Swing Low", style=label.style_label_up, color=color.new(bullColor, 80), textcolor=bullColor, size=size.tiny)
+
+if not na(lastSwingHigh) and ta.crossover(close, lastSwingHigh)
+    bullChoch := structureState == -1
+    bullBos := structureState != -1
+    bullMss := bullChoch and not na(internalHigh)
+    structureState := 1
+    if showStructure
+        line.new(lastSwingHighBar, lastSwingHigh, bar_index, lastSwingHigh, color=bullColor)
+        label.new(bar_index, lastSwingHigh, bullChoch ? "Bull CHoCH / MSS" : "Bull BOS", style=label.style_label_down, color=color.new(bullColor, 0), textcolor=textColor, size=size.small)
+
+if not na(lastSwingLow) and ta.crossunder(close, lastSwingLow)
+    bearChoch := structureState == 1
+    bearBos := structureState != 1
+    bearMss := bearChoch and not na(internalLow)
+    structureState := -1
+    if showStructure
+        line.new(lastSwingLowBar, lastSwingLow, bar_index, lastSwingLow, color=bearColor)
+        label.new(bar_index, lastSwingLow, bearChoch ? "Bear CHoCH / MSS" : "Bear BOS", style=label.style_label_up, color=color.new(bearColor, 0), textcolor=textColor, size=size.small)
+
+strongLow = structureState == 1 ? lastSwingLow : na
+weakHigh = structureState == 1 ? lastSwingHigh : na
+strongHigh = structureState == -1 ? lastSwingHigh : na
+weakLow = structureState == -1 ? lastSwingLow : na
+
+// ───────────────────────── Phase 2: FVG / CE / IFVG ─────────────────────────
+var array<box> bullFvgs = array.new_box()
+var array<line> bullCes = array.new_line()
+var array<box> bearFvgs = array.new_box()
+var array<line> bearCes = array.new_line()
+var bool bullFvgActive = false
+var bool bearFvgActive = false
+var bool bullIfvg = false
+var bool bearIfvg = false
+
+bullFvg = low > high[2]
+bearFvg = high < low[2]
+
+if showZones and bullFvg
+    top = low
+    bottom = high[2]
+    array.push(bullFvgs, box.new(bar_index - 2, top, bar_index, bottom, bgcolor=softBull, border_color=color.new(bullColor, 40)))
+    array.push(bullCes, line.new(bar_index - 2, math.avg(top, bottom), bar_index, math.avg(top, bottom), color=showCe ? bullColor : color.new(bullColor, 100), style=line.style_dotted))
+    f_trim(bullFvgs, bullCes, maxZones)
+
+if showZones and bearFvg
+    top = low[2]
+    bottom = high
+    array.push(bearFvgs, box.new(bar_index - 2, top, bar_index, bottom, bgcolor=softBear, border_color=color.new(bearColor, 40)))
+    array.push(bearCes, line.new(bar_index - 2, math.avg(top, bottom), bar_index, math.avg(top, bottom), color=showCe ? bearColor : color.new(bearColor, 100), style=line.style_dotted))
+    f_trim(bearFvgs, bearCes, maxZones)
+
+bullFvgActive := array.size(bullFvgs) > 0
+bearFvgActive := array.size(bearFvgs) > 0
+bullIfvg := false
+bearIfvg := false
+
+if array.size(bullFvgs) > 0
+    for i = array.size(bullFvgs) - 1 to 0
+        bx = array.get(bullFvgs, i)
+        box.set_right(bx, bar_index)
+        if array.size(bullCes) > i
+            line.set_x2(array.get(bullCes, i), bar_index)
+        filled = low <= box.get_bottom(bx)
+        inverted = close < box.get_bottom(bx)
+        bullIfvg := bullIfvg or inverted
+        if filled and deleteFilledFvg
+            f_delete_at(bullFvgs, bullCes, i)
+
+if array.size(bearFvgs) > 0
+    for i = array.size(bearFvgs) - 1 to 0
+        bx = array.get(bearFvgs, i)
+        box.set_right(bx, bar_index)
+        if array.size(bearCes) > i
+            line.set_x2(array.get(bearCes, i), bar_index)
+        filled = high >= box.get_top(bx)
+        inverted = close > box.get_top(bx)
+        bearIfvg := bearIfvg or inverted
+        if filled and deleteFilledFvg
+            f_delete_at(bearFvgs, bearCes, i)
+
+// ───────────────────────── Phase 3: OB / breaker / mitigation ─────────────────────────
+var box bullObBox = na
+var box bearObBox = na
+var bool bullObActive = false
+var bool bearObActive = false
+var bool breakerBlock = false
+var bool mitigationBlock = false
+
+if (bullBos or bullChoch) and showZones
+    offset = 1
+    for i = 1 to obLookback
+        if close[i] < open[i]
+            offset := i
+            break
+    if not na(bullObBox)
+        box.delete(bullObBox)
+    bullObBox := box.new(bar_index - offset, high[offset], bar_index, low[offset], bgcolor=color.new(bullColor, 82), border_color=bullColor, text="Bull OB", text_color=bullColor, text_size=size.tiny)
+
+if (bearBos or bearChoch) and showZones
+    offset = 1
+    for i = 1 to obLookback
+        if close[i] > open[i]
+            offset := i
+            break
+    if not na(bearObBox)
+        box.delete(bearObBox)
+    bearObBox := box.new(bar_index - offset, high[offset], bar_index, low[offset], bgcolor=color.new(bearColor, 82), border_color=bearColor, text="Bear OB", text_color=bearColor, text_size=size.tiny)
+
+if not na(bullObBox)
+    box.set_right(bullObBox, bar_index)
+    bullObActive := close >= box.get_bottom(bullObBox)
+    mitigationBlock := mitigationBlock or (low <= box.get_top(bullObBox) and close > box.get_bottom(bullObBox))
+    breakerBlock := close < box.get_bottom(bullObBox)
+
+if not na(bearObBox)
+    box.set_right(bearObBox, bar_index)
+    bearObActive := close <= box.get_top(bearObBox)
+    mitigationBlock := mitigationBlock or (high >= box.get_bottom(bearObBox) and close < box.get_top(bearObBox))
+    breakerBlock := breakerBlock or close > box.get_top(bearObBox)
+
+// ───────────────────────── Phase 4: liquidity ─────────────────────────
+tol = close * equalTolerance / 100.0
+equalHigh = not na(lastSwingHigh) and math.abs(high - lastSwingHigh) <= tol
+equalLow = not na(lastSwingLow) and math.abs(low - lastSwingLow) <= tol
+buySideLiquidity = not na(lastSwingHigh) and high > lastSwingHigh
+sellSideLiquidity = not na(lastSwingLow) and low < lastSwingLow
+buySideSweep = buySideLiquidity and close < lastSwingHigh
+sellSideSweep = sellSideLiquidity and close > lastSwingLow
+
+plotshape(showLiquidity and equalHigh, "Equal High", shape.circle, location.abovebar, color=color.new(bearColor, 20), size=size.tiny, text="EQH")
+plotshape(showLiquidity and equalLow, "Equal Low", shape.circle, location.belowbar, color=color.new(bullColor, 20), size=size.tiny, text="EQL")
+plotshape(showLiquidity and buySideSweep, "Buy-side sweep", shape.triangledown, location.abovebar, color=bearColor, size=size.small, text="BSL Sweep")
+plotshape(showLiquidity and sellSideSweep, "Sell-side sweep", shape.triangleup, location.belowbar, color=bullColor, size=size.small, text="SSL Sweep")
+
+// ───────────────────────── Phase 5: premium / discount / dealing range ─────────────────────────
+rangeHigh = ta.highest(high, 100)
+rangeLow = ta.lowest(low, 100)
+equilibrium = math.avg(rangeHigh, rangeLow)
+inDiscount = close < equilibrium
+inPremium = close > equilibrium
+
+pRangeHigh = plot(showRange ? rangeHigh : na, "Dealing Range High", color=color.new(bearColor, 70))
+pEq = plot(showRange ? equilibrium : na, "Equilibrium", color=color.new(color.gray, 25), linewidth=2)
+pRangeLow = plot(showRange ? rangeLow : na, "Dealing Range Low", color=color.new(bullColor, 70))
+fill(pRangeHigh, pEq, color=showRange ? color.new(bearColor, 94) : na, title="Premium Zone")
+fill(pEq, pRangeLow, color=showRange ? color.new(bullColor, 94) : na, title="Discount Zone")
+
+// ───────────────────────── Phase 6/7: MTF confirmation and confluence entry ─────────────────────────
+htfClose = request.security(syminfo.tickerid, trendTf, close, lookahead=barmerge.lookahead_off)
+htfEma = request.security(syminfo.tickerid, trendTf, ta.ema(close, trendEmaLen), lookahead=barmerge.lookahead_off)
+htfBull = htfClose > htfEma
+htfBear = htfClose < htfEma
+
+ltfClose = request.security(syminfo.tickerid, structureTf, close, lookahead=barmerge.lookahead_off)
+ltfHigh = request.security(syminfo.tickerid, structureTf, ta.highest(high, 10)[1], lookahead=barmerge.lookahead_off)
+ltfLow = request.security(syminfo.tickerid, structureTf, ta.lowest(low, 10)[1], lookahead=barmerge.lookahead_off)
+ltfBullBos = ta.crossover(ltfClose, ltfHigh)
+ltfBearBos = ta.crossunder(ltfClose, ltfLow)
+
+bullCandle = close > open and close > high[1]
+bearCandle = close < open and close < low[1]
+
+longScore = f_score(htfBull, ltfBullBos or bullBos or bullChoch, bullObActive, bullFvgActive, sellSideSweep, bullCandle, inDiscount)
+shortScore = f_score(htfBear, ltfBearBos or bearBos or bearChoch, bearObActive, bearFvgActive, buySideSweep, bearCandle, inPremium)
+
+buySetup = htfBull and (ltfBullBos or bullBos or bullChoch) and bullObActive and bullFvgActive and sellSideSweep and bullCandle and inDiscount
+sellSetup = htfBear and (ltfBearBos or bearBos or bearChoch) and bearObActive and bearFvgActive and buySideSweep and bearCandle and inPremium
+
+plotshape(showSignals and buySetup, "BUY", shape.labelup, location.belowbar, color=bullColor, text="BUY", textcolor=textColor, size=size.normal)
+plotshape(showSignals and sellSetup, "SELL", shape.labeldown, location.abovebar, color=bearColor, text="SELL", textcolor=textColor, size=size.normal)
+
+// ───────────────────────── Phase 8: TP/SL/RR/position size ─────────────────────────
+atr = ta.atr(14)
+longSl = math.min(nz(lastSwingLow, low - atr), low - atr * 0.25)
+shortSl = math.max(nz(lastSwingHigh, high + atr), high + atr * 0.25)
+longRisk = math.max(close - longSl, syminfo.mintick)
+shortRisk = math.max(shortSl - close, syminfo.mintick)
+riskCash = accountEquity * riskPct / 100.0
+longQty = riskCash / longRisk
+shortQty = riskCash / shortRisk
+
+var line slLine = na
+var line tp1Line = na
+var line tp2Line = na
+var line tp3Line = na
+
+if buySetup or sellSetup
+    if not na(slLine)
+        line.delete(slLine)
+        line.delete(tp1Line)
+        line.delete(tp2Line)
+        line.delete(tp3Line)
+    entry = close
+    sl = buySetup ? longSl : shortSl
+    risk = buySetup ? longRisk : shortRisk
+    dir = buySetup ? 1 : -1
+    tp1 = entry + dir * risk * rr1
+    tp2 = entry + dir * risk * rr2
+    tp3 = entry + dir * risk * rr3
+    slLine := line.new(bar_index, sl, bar_index + 50, sl, extend=extend.right, color=bearColor, style=line.style_dashed)
+    tp1Line := line.new(bar_index, tp1, bar_index + 50, tp1, extend=extend.right, color=bullColor)
+    tp2Line := line.new(bar_index, tp2, bar_index + 50, tp2, extend=extend.right, color=bullColor)
+    tp3Line := line.new(bar_index, tp3, bar_index + 50, tp3, extend=extend.right, color=bullColor)
+    label.new(bar_index, entry, (buySetup ? "BUY" : "SELL") + "\nSL: " + str.tostring(sl, format.mintick) + "\nTP1/2/3: " + str.tostring(tp1, format.mintick) + " / " + str.tostring(tp2, format.mintick) + " / " + str.tostring(tp3, format.mintick) + "\nQty: " + str.tostring(buySetup ? longQty : shortQty, "#.####") + "\nWin probability: " + str.tostring(buySetup ? longScore : shortScore) + "%", color=buySetup ? bullColor : bearColor, textcolor=textColor, style=buySetup ? label.style_label_up : label.style_label_down)
+
+// ───────────────────────── Dashboard and alerts ─────────────────────────
+var table dash = table.new(position.top_right, 2, 9, bgcolor=color.new(color.black, 15), border_color=color.new(color.gray, 60), border_width=1)
+if showDashboard and barstate.islast
+    table.cell(dash, 0, 0, "Beginner SMC", text_color=textColor, bgcolor=color.new(color.blue, 30))
+    table.cell(dash, 1, 0, syminfo.ticker, text_color=textColor, bgcolor=color.new(color.blue, 30))
+    table.cell(dash, 0, 1, "4H Trend", text_color=textColor)
+    table.cell(dash, 1, 1, htfBull ? "Bullish" : htfBear ? "Bearish" : "Neutral", text_color=htfBull ? bullColor : htfBear ? bearColor : color.gray)
+    table.cell(dash, 0, 2, "15m Structure", text_color=textColor)
+    table.cell(dash, 1, 2, (ltfBullBos or bullBos) ? "Bull BOS" : (ltfBearBos or bearBos) ? "Bear BOS" : "Waiting", text_color=(ltfBullBos or bullBos) ? bullColor : (ltfBearBos or bearBos) ? bearColor : color.gray)
+    table.cell(dash, 0, 3, "FVG", text_color=textColor)
+    table.cell(dash, 1, 3, bullFvgActive ? "Bullish" : bearFvgActive ? "Bearish" : "None", text_color=bullFvgActive ? bullColor : bearFvgActive ? bearColor : color.gray)
+    table.cell(dash, 0, 4, "Order Block", text_color=textColor)
+    table.cell(dash, 1, 4, bullObActive ? "Bull OB" : bearObActive ? "Bear OB" : "None", text_color=bullObActive ? bullColor : bearObActive ? bearColor : color.gray)
+    table.cell(dash, 0, 5, "Liquidity", text_color=textColor)
+    table.cell(dash, 1, 5, sellSideSweep ? "SSL Sweep" : buySideSweep ? "BSL Sweep" : "Waiting", text_color=sellSideSweep ? bullColor : buySideSweep ? bearColor : color.gray)
+    table.cell(dash, 0, 6, "Range", text_color=textColor)
+    table.cell(dash, 1, 6, inDiscount ? "Discount" : inPremium ? "Premium" : "EQ", text_color=inDiscount ? bullColor : inPremium ? bearColor : color.gray)
+    table.cell(dash, 0, 7, "Long / Short Score", text_color=textColor)
+    table.cell(dash, 1, 7, str.tostring(longScore) + "% / " + str.tostring(shortScore) + "%", text_color=longScore > shortScore ? bullColor : bearColor)
+    table.cell(dash, 0, 8, "Action", text_color=textColor)
+    table.cell(dash, 1, 8, buySetup ? "BUY Ready" : sellSetup ? "SELL Ready" : "No Trade", text_color=buySetup ? bullColor : sellSetup ? bearColor : color.gray)
+
+alertcondition(buySetup, "Beginner SMC BUY", "BUY setup: HTF bullish + BOS + Bull OB + Bull FVG + liquidity sweep + bullish candle")
+alertcondition(sellSetup, "Beginner SMC SELL", "SELL setup: HTF bearish + BOS + Bear OB + Bear FVG + liquidity sweep + bearish candle")
+alertcondition(bullFvg, "Bullish FVG", "Bullish fair value gap formed")
+alertcondition(bearFvg, "Bearish FVG", "Bearish fair value gap formed")
+alertcondition(buySideSweep, "Buy-side liquidity sweep", "Buy-side liquidity sweep detected")
+alertcondition(sellSideSweep, "Sell-side liquidity sweep", "Sell-side liquidity sweep detected")
